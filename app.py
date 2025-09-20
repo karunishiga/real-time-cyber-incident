@@ -1,99 +1,79 @@
-import pandas as pd
-import datetime
-from dash import Dash, html, dcc, Output, Input
-import plotly.express as px
+from flask import Flask, jsonify, send_from_directory
+import datetime, random, time, threading
 
-DATA_PATH = "cyber_incidents_dataset.csv"
+app = Flask(__name__, static_folder='static')
 
-def load_latest_india_data():
-    # Load and clean data
-    df = pd.read_csv(DATA_PATH)
-    df.columns = df.columns.str.strip().str.lower()
-    df['date'] = pd.to_datetime(df['date'], errors='coerce')
-    df = df.dropna(subset=['date'])
+# Data stores
+processed_incidents = []
+aggregates = {"by_state": {}, "by_category": {}}
 
-    # Filter for India and last 5 minutes
-    now = datetime.datetime.now()
-    five_min_ago = now - datetime.timedelta(minutes=5)
-    india_df = df[df['location'].str.contains("India", case=False, na=False)]
-    india_df = india_df[india_df['date'] >= five_min_ago]
+# Options
+categories = ["Phishing", "Ransomware", "DDoS", "Data Breach", "Malware"]
+severities = ["Low", "Medium", "High"]
+sources = ["CERT-In", "AlienVault OTX", "NewsAPI", "Simulated Feed"]
+indian_states = [
+    "Odisha","Delhi","Rajasthan","Chhattisgarh","Andhra Pradesh","Mizoram",
+    "Karnataka","Tamil Nadu","Maharashtra","Kerala","Uttar Pradesh","West Bengal"
+]
 
-    # Add month for plotting
-    if not india_df.empty:
-        india_df = india_df.copy()
-        india_df.loc[:, 'month'] = india_df['date'].dt.to_period('M').astype(str)
-    else:
-        india_df['month'] = []
+# 🔹 Generate a random cyber incident
+def generate_random_incident():
+    state = random.choice(indian_states)
+    category = random.choice(categories)
+    severity = random.choice(severities)
+    source = random.choice(sources)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    title = f"{category} incident reported in {state}"
+    description = f"A {severity} severity {category} case in {state} was detected."
+    return {
+        "title": title,
+        "description": description,
+        "date": now,
+        "source": source,
+        "category": category,
+        "severity": severity,
+        "location": state
+    }
 
-    return india_df
+# 🔹 Background generator thread
+def start_generator():
+    def run():
+        while True:
+            incident = generate_random_incident()
+            processed_incidents.append(incident)
 
-app = Dash(__name__)
+            # update aggregates
+            state = incident["location"]
+            cat = incident["category"]
+            aggregates["by_state"][state] = aggregates["by_state"].get(state, 0) + 1
+            aggregates["by_category"][cat] = aggregates["by_category"].get(cat, 0) + 1
 
-app.layout = html.Div([
-    html.H1("Real-Time Cyber Security Incidents in India (Last 5 Minutes)", style={'textAlign': 'center'}),
-    dcc.Interval(id='interval-component', interval=5*60*1000, n_intervals=0),  # 5 minutes
-    html.Div(id='dashboard-content')
-], style={'backgroundColor': '#0a1a2f', 'color': '#fff', 'padding': '20px', 'fontFamily': 'Arial'})
+            print(f"[{incident['date']}] New incident: {incident['title']}")
+            time.sleep(5)  # every 5 seconds
 
-@app.callback(
-    Output('dashboard-content', 'children'),
-    Input('interval-component', 'n_intervals')
-)
-def update_dashboard(n):
-    india_df = load_latest_india_data()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
 
-    if india_df.empty:
-        return html.Div("No incidents in the last 5 minutes.", style={'textAlign': 'center', 'fontSize': 24})
+# 🔹 API Endpoints
+@app.route("/stats")
+def get_stats():
+    return jsonify({
+        "total_india_incidents": len(processed_incidents),
+        "aggregates": aggregates
+    })
 
-    # Incidents over time (by minute)
-    india_df['minute'] = india_df['date'].dt.strftime('%H:%M')
-    incidents_per_minute = india_df.groupby('minute').size().reset_index(name='incidents')
+@app.route("/incidents")
+def get_incidents():
+    return jsonify(processed_incidents[-50:][::-1])  # last 50
 
-    # Incidents by category (top 5)
-    category_counts = india_df['category'].value_counts().nlargest(5).reset_index()
-    category_counts.columns = ['category', 'count']
+@app.route("/")
+def index():
+    return send_from_directory('static', 'index.html')
 
-    # Incidents by type (pie) - use 'category' as 'type'
-    type_counts = india_df['category'].value_counts().nlargest(5).reset_index()
-    type_counts.columns = ['type', 'count']
-
-    # Incidents by severity (bar)
-    if 'severity' in india_df.columns:
-        severity_counts = india_df['severity'].value_counts().reset_index()
-        severity_counts.columns = ['severity', 'count']
-    else:
-        severity_counts = pd.DataFrame({'severity': [], 'count': []})
-
-    return html.Div([
-        html.Div([
-            html.Div([
-                dcc.Graph(
-                    figure=px.line(incidents_per_minute, x='minute', y='incidents', title="Incidents per Minute (Last 5 Minutes)")
-                )
-            ], style={'width': '32%', 'display': 'inline-block', 'verticalAlign': 'top'}),
-            html.Div([
-                dcc.Graph(
-                    figure=px.pie(type_counts, names='type', values='count', title="Incidents by Type")
-                )
-            ], style={'width': '32%', 'display': 'inline-block', 'verticalAlign': 'top'}),
-            html.Div([
-                dcc.Graph(
-                    figure=px.bar(severity_counts, x='severity', y='count', title="Incidents by Severity")
-                )
-            ], style={'width': '32%', 'display': 'inline-block', 'verticalAlign': 'top'}),
-        ]),
-        html.Div([
-            html.Div([
-                html.H3("Total Incidents (Last 5 Minutes)"),
-                html.H2(f"{len(india_df)}")
-            ], style={'width': '32%', 'display': 'inline-block', 'textAlign': 'center'}),
-            html.Div([
-                dcc.Graph(
-                    figure=px.bar(category_counts, x='category', y='count', title="Incidents by Category")
-                )
-            ], style={'width': '65%', 'display': 'inline-block'}),
-        ]),
-    ])
+@app.route("/static/<path:path>")
+def send_static(path):
+    return send_from_directory('static', path)
 
 if __name__ == "__main__":
+    start_generator()   # ✅ Start thread manually
     app.run(debug=True)
